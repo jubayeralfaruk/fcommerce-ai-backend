@@ -7,6 +7,8 @@ const {
   listCustomers,
   getTenantConfig,
   updateTenantConfig,
+  getWallet,
+  adminTopUpWallet,
 } = require('../controllers/tenant.controller');
 
 const router = express.Router();
@@ -28,5 +30,7 @@ router.get('/orders', listOrders);
 router.get('/customers', listCustomers);
 router.get('/tenants/config', getTenantConfig);
 router.post('/tenants/config', updateTenantConfig);
+router.get('/wallet', getWallet);
+router.post('/wallet/topup', adminTopUpWallet);
 
 module.exports = router;

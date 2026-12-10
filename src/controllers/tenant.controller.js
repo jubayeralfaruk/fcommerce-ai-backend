@@ -2,6 +2,10 @@ const ConnectedPage = require('../models/ConnectedPage');
 const Conversation = require('../models/Conversation');
 const Customer = require('../models/Customer');
 const Order = require('../models/Order');
+const Tenant = require('../models/Tenant');
+const WalletTransaction = require('../models/WalletTransaction');
+const UsageEvent = require('../models/UsageEvent');
+const billing = require('../services/billing.service');
 
 async function listPages(req, res) {
   try {
@@ -147,6 +151,7 @@ async function updateTenantConfig(req, res) {
       prepaidBudgetBdt,
       costPerMessageBdt,
       enforceBudgetCap,
+      billingMode,
       adminWhatsappNumber,
     } = req.body || {};
 
@@ -164,6 +169,12 @@ async function updateTenantConfig(req, res) {
     if (prepaidBudgetBdt !== undefined) updates.prepaidBudgetBdt = Number(prepaidBudgetBdt) || 0;
     if (costPerMessageBdt !== undefined) updates.costPerMessageBdt = Number(costPerMessageBdt) || 0;
     if (enforceBudgetCap !== undefined) updates.enforceBudgetCap = Boolean(enforceBudgetCap);
+    if (billingMode !== undefined) {
+      if (!['free', 'byo', 'managed'].includes(billingMode)) {
+        return res.status(400).json({ error: 'billingMode must be free, byo or managed.' });
+      }
+      updates.billingMode = billingMode;
+    }
     if (adminWhatsappNumber !== undefined) updates.adminWhatsappNumber = String(adminWhatsappNumber).trim();
 
     const tenant = await Tenant.findOneAndUpdate(
@@ -195,6 +206,61 @@ async function updateTenantConfig(req, res) {
   }
 }
 
+async function getWallet(req, res) {
+  try {
+    const tenantId = (req.query.tenantId || '').trim();
+    if (!tenantId) return res.status(400).json({ error: 'tenantId is required.' });
+
+    const tenant = await Tenant.findOne({ tenantId }).lean();
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found.' });
+
+    const since = new Date();
+    since.setDate(1);
+    since.setHours(0, 0, 0, 0);
+
+    const [transactions, usage] = await Promise.all([
+      WalletTransaction.find({ tenantId }).sort({ createdAt: -1 }).limit(50).lean(),
+      UsageEvent.aggregate([
+        { $match: { tenantId, createdAt: { $gte: since } } },
+        { $group: { _id: '$kind', count: { $sum: 1 }, costBdt: { $sum: '$costBdt' } } },
+      ]),
+    ]);
+
+    return res.json({
+      billingMode: tenant.billingMode || 'free',
+      walletBalanceBdt: tenant.walletBalanceBdt || 0,
+      costPerMessageBdt: tenant.costPerMessageBdt ?? 0.5,
+      usageThisMonth: usage,
+      transactions,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// Manual/admin top-up. Requires SAAS_API_SECRET to be configured (never open).
+// In production this is replaced by a verified payment-gateway webhook.
+async function adminTopUpWallet(req, res) {
+  try {
+    if (!process.env.SAAS_API_SECRET?.trim()) {
+      return res.status(403).json({ error: 'Top-up disabled: SAAS_API_SECRET is not configured.' });
+    }
+    const { tenantId, amountBdt, ref, reason } = req.body || {};
+    if (!tenantId || !amountBdt || !ref) {
+      return res.status(400).json({ error: 'tenantId, amountBdt and unique ref are required.' });
+    }
+    const result = await billing.topUp(
+      String(tenantId).trim(),
+      Number(amountBdt),
+      String(ref).trim(),
+      reason ? String(reason).trim() : 'admin_topup'
+    );
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+}
+
 module.exports = {
   listPages,
   connectPage,
@@ -203,4 +269,6 @@ module.exports = {
   listCustomers,
   getTenantConfig,
   updateTenantConfig,
+  getWallet,
+  adminTopUpWallet,
 };

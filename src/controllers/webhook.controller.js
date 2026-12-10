@@ -3,6 +3,7 @@ const ConnectedPage = require('../models/ConnectedPage');
 const Customer = require('../models/Customer');
 const Order = require('../models/Order');
 const Tenant = require('../models/Tenant');
+const { reserve, refund, recordUsage } = require('../services/billing.service');
 const {
   generateMessengerReply,
   moderateComment,
@@ -233,6 +234,17 @@ async function processIncomingChat({
     console.log(`[FraudCheck] phone=${detectedPhone} risk=${riskInfo.riskLevel}`);
   }
 
+  // Billing: managed wallet tenants pay (prepaid) before any platform-paid AI call.
+  const replyCostBdt = Number(businessContext?.costPerMessageBdt ?? 0.5);
+  const reservation = await reserve(businessContext, replyCostBdt, `ai_reply:${channel}`);
+  if (!reservation.ok) {
+    console.warn(
+      `[Billing][WalletEmpty] tenantId=${tenantId} balance=${reservation.balance} need=${replyCostBdt}`
+    );
+    recordUsage({ tenant: businessContext, channel, kind: 'blocked', note: 'wallet_empty' });
+    return;
+  }
+
   const aiResult = await generateMessengerReply({
     text: messageText || '',
     audioUrl,
@@ -360,7 +372,17 @@ async function processIncomingChat({
       `[MetaGraph][Reply] channel=${channel} ok=${sendRes.ok} senderId=${senderId}${sendRes.error ? ` err=${sendRes.error}` : ''}`
     );
     if (sendRes.ok) {
-      if (businessContext?._id && (businessContext.costPerMessageBdt || 0) > 0) {
+      recordUsage({
+        tenant: businessContext,
+        channel,
+        kind: audioInlineData || audioUrl ? 'voice_reply' : 'ai_reply',
+        costBdt: reservation.charged,
+      });
+      if (
+        businessContext?.billingMode !== 'managed' &&
+        businessContext?._id &&
+        (businessContext.costPerMessageBdt || 0) > 0
+      ) {
         Tenant.updateOne(
           { _id: businessContext._id },
           { $inc: { spentBdt: businessContext.costPerMessageBdt } }
@@ -377,7 +399,11 @@ async function processIncomingChat({
           },
         }
       ).catch(() => {});
+    } else if (reservation.charged > 0) {
+      await refund(businessContext, reservation.charged, `send_failed:${channel}`);
     }
+  } else if (reservation.charged > 0) {
+    await refund(businessContext, reservation.charged, 'auto_reply_disabled');
   }
 }
 

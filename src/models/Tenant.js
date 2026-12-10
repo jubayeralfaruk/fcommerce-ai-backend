@@ -92,6 +92,16 @@ const tenantSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    billingMode: {
+      type: String,
+      enum: ['free', 'byo', 'managed'],
+      default: 'free',
+    },
+    walletBalanceBdt: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
   },
   {
     timestamps: true,
