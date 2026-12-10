@@ -180,6 +180,16 @@ async function processIncomingChat({
       return;
     }
 
+    if (
+      businessContext?.enforceBudgetCap &&
+      (businessContext.spentBdt || 0) >= (businessContext.prepaidBudgetBdt || 0)
+    ) {
+      console.warn(
+        `[Tenant][BudgetExhausted] tenantId=${tenantId} spent=${businessContext.spentBdt || 0} budget=${businessContext.prepaidBudgetBdt || 0}`
+      );
+      return;
+    }
+
     if (businessContext?._id) {
       Tenant.updateOne({ _id: businessContext._id }, { $inc: { monthlyMessagesUsed: 1 } }).catch(() => {});
     }
@@ -350,6 +360,12 @@ async function processIncomingChat({
       `[MetaGraph][Reply] channel=${channel} ok=${sendRes.ok} senderId=${senderId}${sendRes.error ? ` err=${sendRes.error}` : ''}`
     );
     if (sendRes.ok) {
+      if (businessContext?._id && (businessContext.costPerMessageBdt || 0) > 0) {
+        Tenant.updateOne(
+          { _id: businessContext._id },
+          { $inc: { spentBdt: businessContext.costPerMessageBdt } }
+        ).catch(() => {});
+      }
       Conversation.updateOne(
         { tenantId, pageId, senderId },
         {

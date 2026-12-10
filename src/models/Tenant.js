@@ -73,6 +73,25 @@ const tenantSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    prepaidBudgetBdt: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    spentBdt: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    costPerMessageBdt: {
+      type: Number,
+      default: 0.5,
+      min: 0,
+    },
+    enforceBudgetCap: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

@@ -122,6 +122,10 @@ async function getTenantConfig(req, res) {
         fraudCheckEnabled: Boolean(tenant.fraudCheckEnabled),
         monthlyMessageLimit: tenant.monthlyMessageLimit ?? 1000,
         monthlyMessagesUsed: tenant.monthlyMessagesUsed ?? 0,
+        prepaidBudgetBdt: tenant.prepaidBudgetBdt ?? 0,
+        spentBdt: tenant.spentBdt ?? 0,
+        costPerMessageBdt: tenant.costPerMessageBdt ?? 0.5,
+        enforceBudgetCap: Boolean(tenant.enforceBudgetCap),
         adminWhatsappNumber: tenant.adminWhatsappNumber || '',
       },
     });
@@ -140,6 +144,9 @@ async function updateTenantConfig(req, res) {
       usePlatformApiKey,
       fraudCheckEnabled,
       monthlyMessageLimit,
+      prepaidBudgetBdt,
+      costPerMessageBdt,
+      enforceBudgetCap,
       adminWhatsappNumber,
     } = req.body || {};
 
@@ -154,6 +161,9 @@ async function updateTenantConfig(req, res) {
     if (usePlatformApiKey !== undefined) updates.usePlatformApiKey = Boolean(usePlatformApiKey);
     if (fraudCheckEnabled !== undefined) updates.fraudCheckEnabled = Boolean(fraudCheckEnabled);
     if (monthlyMessageLimit !== undefined) updates.monthlyMessageLimit = Number(monthlyMessageLimit) || 0;
+    if (prepaidBudgetBdt !== undefined) updates.prepaidBudgetBdt = Number(prepaidBudgetBdt) || 0;
+    if (costPerMessageBdt !== undefined) updates.costPerMessageBdt = Number(costPerMessageBdt) || 0;
+    if (enforceBudgetCap !== undefined) updates.enforceBudgetCap = Boolean(enforceBudgetCap);
     if (adminWhatsappNumber !== undefined) updates.adminWhatsappNumber = String(adminWhatsappNumber).trim();
 
     const tenant = await Tenant.findOneAndUpdate(
@@ -173,6 +183,10 @@ async function updateTenantConfig(req, res) {
         fraudCheckEnabled: Boolean(tenant.fraudCheckEnabled),
         monthlyMessageLimit: tenant.monthlyMessageLimit ?? 1000,
         monthlyMessagesUsed: tenant.monthlyMessagesUsed ?? 0,
+        prepaidBudgetBdt: tenant.prepaidBudgetBdt ?? 0,
+        spentBdt: tenant.spentBdt ?? 0,
+        costPerMessageBdt: tenant.costPerMessageBdt ?? 0.5,
+        enforceBudgetCap: Boolean(tenant.enforceBudgetCap),
         adminWhatsappNumber: tenant.adminWhatsappNumber || '',
       },
     });
