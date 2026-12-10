@@ -110,13 +110,14 @@ async function moderateComment(commentText, senderName) {
 async function generateMessengerReply({
   text,
   audioUrl,
+  audioInlineData,
   detectedPhone,
   riskInfo,
   businessContext,
   recentMessages,
 }) {
   const input = (text || '').trim();
-  const audioPart = audioUrl ? await fetchAudioPart(audioUrl) : null;
+  const audioPart = audioInlineData || (audioUrl ? await fetchAudioPart(audioUrl) : null);
 
   if (!input && !audioPart) {
     return {
@@ -145,6 +146,7 @@ HUMAN HANDOFF RULE: If the customer explicitly asks to talk to a human/owner/man
 Recent chat:
 ${historyLines || '(new chat)'}
 Latest customer input: "${input || '[Voice message attached]'}". Detected phone: ${detectedPhone || 'none'}. Courier risk: ${riskInfo ? riskInfo.riskLevel : 'n/a'}.
+If a voice/audio message is attached, listen carefully to the Bengali/Banglish speech, understand the customer's exact product, quantity, name, phone, and address, and reply naturally based on what they said.
 If the customer shows interest in buying or asks about a specific catalog product (even without giving address/phone yet), set "interested": true and put the product name in "productSummary".
 If the customer has provided phone + delivery address + valid catalog product name (either in text, voice note, or recent chat), set "orderConfirmed": true and extract customerName, phone, address, productSummary.
 Return strict JSON: {"reply": "...", "interested": false, "orderConfirmed": false, "needsHuman": false, "humanReason": "", "customerName": "", "phone": "", "address": "", "productSummary": ""}.`,

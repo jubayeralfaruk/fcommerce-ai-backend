@@ -109,6 +109,40 @@ async function sendWhatsAppText(phoneNumberId, to, text) {
   return { ok: true, data };
 }
 
+async function downloadWhatsAppMedia(mediaId) {
+  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+  if (!accessToken || !mediaId) return null;
+
+  try {
+    const metaRes = await fetch(`${GRAPH_BASE}/${encodeURIComponent(mediaId)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!metaRes.ok) return null;
+    const meta = await metaRes.json();
+    if (!meta?.url) return null;
+
+    const fileRes = await fetch(meta.url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!fileRes.ok) return null;
+    const buf = Buffer.from(await fileRes.arrayBuffer());
+    if (buf.length === 0 || buf.length > 6 * 1024 * 1024) return null;
+
+    const mimeType = (meta.mime_type || fileRes.headers.get('content-type') || 'audio/ogg')
+      .split(';')[0]
+      .trim();
+
+    return {
+      inlineData: {
+        mimeType,
+        data: buf.toString('base64'),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   resolvePageAccessToken,
   sendMessengerText,
@@ -116,4 +150,5 @@ module.exports = {
   replyToComment,
   sendPrivateReplyToComment,
   sendWhatsAppText,
+  downloadWhatsAppMedia,
 };

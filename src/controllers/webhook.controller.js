@@ -17,6 +17,7 @@ const {
   sendMessengerText,
   sendPrivateReplyToComment,
   sendWhatsAppText,
+  downloadWhatsAppMedia,
 } = require('../services/metaGraph.service');
 
 const DEDUP_TTL_MS = 5 * 60 * 1000;
@@ -158,6 +159,7 @@ async function processIncomingChat({
   senderId,
   messageText,
   audioUrl,
+  audioInlineData,
   adReferralId,
   replyFn,
 }) {
@@ -179,7 +181,7 @@ async function processIncomingChat({
             $each: [
               {
                 role: 'user',
-                text: messageText || (audioUrl ? '[Voice message]' : '[attachment]'),
+                text: messageText || ((audioUrl || audioInlineData) ? '[Voice message]' : '[attachment]'),
                 at: new Date(),
               },
             ],
@@ -208,6 +210,7 @@ async function processIncomingChat({
   const aiResult = await generateMessengerReply({
     text: messageText || '',
     audioUrl,
+    audioInlineData,
     detectedPhone,
     riskInfo,
     businessContext,
@@ -467,12 +470,16 @@ async function handleWhatsAppEntry(entry) {
       );
       if (from === 'unknown') continue;
 
+      const mediaId = msg.audio?.id || msg.voice?.id || '';
+      const audioInlineData = mediaId ? await downloadWhatsAppMedia(mediaId) : null;
+
       await processIncomingChat({
         channel: 'whatsapp',
         pageId: phoneNumberId,
         senderId: from,
         messageText: bodyText,
         audioUrl: null,
+        audioInlineData,
         adReferralId: msg.referral?.source_id || msg.referral?.ctwa_clid || '',
         replyFn: (replyText) => sendWhatsAppText(phoneNumberId, from, replyText),
       });
