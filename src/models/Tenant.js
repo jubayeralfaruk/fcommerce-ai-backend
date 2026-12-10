@@ -1,0 +1,54 @@
+const mongoose = require('mongoose');
+
+const tenantSchema = new mongoose.Schema(
+  {
+    tenantId: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+      index: true,
+    },
+    businessName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    plan: {
+      type: String,
+      required: true,
+      default: 'free',
+      trim: true,
+    },
+    creditBalance: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    businessSummary: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    productsSummary: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    brandTone: {
+      type: String,
+      default: 'Natural friendly Bangladeshi shop manager (never mention AI)',
+      trim: true,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+module.exports = mongoose.model('Tenant', tenantSchema);

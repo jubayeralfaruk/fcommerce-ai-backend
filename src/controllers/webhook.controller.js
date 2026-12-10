@@ -1,0 +1,351 @@
+const Conversation = require('../models/Conversation');
+const ConnectedPage = require('../models/ConnectedPage');
+const Order = require('../models/Order');
+const Tenant = require('../models/Tenant');
+const {
+  generateMessengerReply,
+  moderateComment,
+} = require('../services/aiAgent.service');
+const {
+  checkCourierRisk,
+  extractBangladeshiPhone,
+} = require('../services/courierFraud.service');
+const {
+  hideComment,
+  replyToComment,
+  sendMessengerText,
+  sendPrivateReplyToComment,
+  sendWhatsAppText,
+} = require('../services/metaGraph.service');
+
+const DEDUP_TTL_MS = 5 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 60 * 1000;
+
+const processedEventCache = new Map();
+
+const cleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [eventId, expiresAt] of processedEventCache.entries()) {
+    if (expiresAt <= now) {
+      processedEventCache.delete(eventId);
+    }
+  }
+}, CLEANUP_INTERVAL_MS);
+
+if (typeof cleanupTimer.unref === 'function') {
+  cleanupTimer.unref();
+}
+
+function isDuplicateEvent(eventId) {
+  if (!eventId) return false;
+  const now = Date.now();
+  const expiresAt = processedEventCache.get(eventId);
+  if (expiresAt !== undefined && expiresAt > now) {
+    return true;
+  }
+  processedEventCache.set(eventId, now + DEDUP_TTL_MS);
+  return false;
+}
+
+function verifyWebhook(req, res) {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+  const expectedToken = process.env.META_VERIFY_TOKEN;
+
+  if (
+    mode === 'subscribe' &&
+    Boolean(expectedToken) &&
+    token === expectedToken
+  ) {
+    console.log('[Webhook] Verification succeeded.');
+    return res.status(200).send(challenge);
+  }
+
+  console.warn('[Webhook] Verification failed: invalid mode or verify token.');
+  return res.sendStatus(403);
+}
+
+async function processIncomingChat({
+  channel,
+  pageId,
+  senderId,
+  messageText,
+  audioUrl,
+  replyFn,
+}) {
+  let tenantId = 'default-tenant';
+  let businessContext = null;
+  let recentMessages = [];
+  try {
+    const pageDoc = await ConnectedPage.findOne({ pageId }).lean();
+    if (pageDoc?.tenantId) tenantId = pageDoc.tenantId;
+
+    businessContext = await Tenant.findOne({ tenantId }).lean();
+
+    const conv = await Conversation.findOneAndUpdate(
+      { tenantId, pageId, senderId },
+      {
+        $set: { lastMessageAt: new Date() },
+        $push: {
+          recentMessages: {
+            $each: [
+              {
+                role: 'user',
+                text: messageText || (audioUrl ? '[Voice message]' : '[attachment]'),
+                at: new Date(),
+              },
+            ],
+            $slice: -12,
+          },
+        },
+      },
+      { upsert: true, returnDocument: 'after' }
+    ).lean();
+
+    if (conv?.aiPausedUntil && new Date(conv.aiPausedUntil) > new Date()) {
+      console.log(`[AI] Paused for senderId=${senderId}`);
+      return;
+    }
+    recentMessages = Array.isArray(conv?.recentMessages) ? conv.recentMessages : [];
+  } catch (err) {
+    console.warn(`[DB][Conversation] ${err.message}`);
+  }
+
+  const detectedPhone = extractBangladeshiPhone(messageText || '');
+  const riskInfo = detectedPhone ? await checkCourierRisk(detectedPhone) : null;
+  if (riskInfo) {
+    console.log(`[FraudCheck] phone=${detectedPhone} risk=${riskInfo.riskLevel}`);
+  }
+
+  const aiResult = await generateMessengerReply({
+    text: messageText || '',
+    audioUrl,
+    detectedPhone,
+    riskInfo,
+    businessContext,
+    recentMessages,
+  });
+
+  if (aiResult.orderConfirmed && aiResult.phone) {
+    try {
+      const orderRisk = await checkCourierRisk(aiResult.phone);
+      const savedOrder = await Order.create({
+        tenantId,
+        pageId,
+        channel,
+        senderId,
+        customerName: aiResult.customerName || '',
+        phone: aiResult.phone,
+        address: aiResult.address || '',
+        productSummary: aiResult.productSummary || '',
+        courierRisk: orderRisk?.riskLevel || 'normal',
+        status: 'confirmed',
+      });
+      console.log(
+        `[Order][Saved] id=${savedOrder._id} phone=${savedOrder.phone} channel=${channel}`
+      );
+    } catch (err) {
+      console.warn(`[Order][SaveError] ${err.message}`);
+    }
+  }
+
+  if (process.env.AUTO_REPLY_ENABLED !== 'false') {
+    const sendRes = await replyFn(aiResult.reply);
+    console.log(
+      `[MetaGraph][Reply] channel=${channel} ok=${sendRes.ok} senderId=${senderId}${sendRes.error ? ` err=${sendRes.error}` : ''}`
+    );
+    if (sendRes.ok) {
+      Conversation.updateOne(
+        { tenantId, pageId, senderId },
+        {
+          $push: {
+            recentMessages: {
+              $each: [{ role: 'assistant', text: aiResult.reply, at: new Date() }],
+              $slice: -12,
+            },
+          },
+        }
+      ).catch(() => {});
+    }
+  }
+}
+
+async function handleMessagingEvent(pageId, event) {
+  const senderId = event.sender?.id || 'unknown';
+  const message = event.message;
+
+  if (message) {
+    if (message.is_echo) return;
+
+    const messageId = message.mid;
+    if (isDuplicateEvent(messageId)) {
+      console.log(
+        `[Webhook][Messenger] Duplicate message ignored | pageId=${pageId} senderId=${senderId} message_id=${messageId}`
+      );
+      return;
+    }
+
+    const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const attachmentTypes = attachments.map((att) => att.type || 'unknown');
+    const audioAttachment = attachments.find((att) => att.type === 'audio');
+    const audioUrl = audioAttachment?.payload?.url || null;
+
+    const textPreview = message.text ? JSON.stringify(message.text) : 'none';
+    const attachmentsLabel =
+      attachmentTypes.length > 0 ? attachmentTypes.join(',') : 'none';
+
+    console.log(
+      `[Webhook][Messenger] pageId=${pageId} senderId=${senderId} message_id=${messageId || 'n/a'} text=${textPreview} attachments=[${attachmentsLabel}]`
+    );
+
+    if (senderId === 'unknown' || senderId === pageId) return;
+
+    await processIncomingChat({
+      channel: 'messenger',
+      pageId,
+      senderId,
+      messageText: message.text || '',
+      audioUrl,
+      replyFn: (replyText) => sendMessengerText(pageId, senderId, replyText),
+    });
+    return;
+  }
+
+  if (event.postback) {
+    console.log(
+      `[Webhook][Messenger][Postback] pageId=${pageId} senderId=${senderId} title=${JSON.stringify(event.postback.title || '')} payload=${JSON.stringify(event.postback.payload || '')}`
+    );
+  }
+}
+
+async function handleChangeEvent(pageId, change) {
+  const field = change.field || 'unknown';
+  const value = change.value || {};
+  const commentId = value.comment_id;
+  const isComment = value.item === 'comment' || Boolean(commentId);
+
+  if (isComment) {
+    if (isDuplicateEvent(commentId)) {
+      console.log(
+        `[Webhook][Comment] Duplicate comment ignored | pageId=${pageId} comment_id=${commentId}`
+      );
+      return;
+    }
+
+    const senderId = value.from?.id || value.sender_id || 'unknown';
+    const senderName = value.from?.name || 'unknown';
+    const verb = value.verb || 'unknown';
+    const textPreview = value.message ? JSON.stringify(value.message) : 'none';
+
+    console.log(
+      `[Webhook][Comment] pageId=${pageId} field=${field} verb=${verb} comment_id=${commentId || 'n/a'} senderId=${senderId} senderName=${JSON.stringify(senderName)} text=${textPreview}`
+    );
+
+    if (verb === 'add' && commentId && senderId !== pageId) {
+      const moderation = await moderateComment(value.message || '', senderName);
+      console.log(
+        `[AI][CommentModeration] action=${moderation.action} reason=${JSON.stringify(moderation.reason || '')}`
+      );
+
+      if (process.env.AUTO_REPLY_ENABLED !== 'false') {
+        if (moderation.action === 'hide') {
+          const hideRes = await hideComment(pageId, commentId);
+          console.log(
+            `[MetaGraph][HideComment] ok=${hideRes.ok}${hideRes.error ? ` err=${hideRes.error}` : ''}`
+          );
+        } else if (moderation.action === 'reply_and_inbox') {
+          if (moderation.publicReply) {
+            await replyToComment(pageId, commentId, moderation.publicReply);
+          }
+          if (moderation.privateMessage) {
+            await sendPrivateReplyToComment(
+              pageId,
+              commentId,
+              moderation.privateMessage
+            );
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  console.log(
+    `[Webhook][Change] pageId=${pageId} field=${field} item=${value.item || 'unknown'} verb=${value.verb || 'unknown'}`
+  );
+}
+
+async function handleWhatsAppEntry(entry) {
+  const changes = Array.isArray(entry.changes) ? entry.changes : [];
+  for (const change of changes) {
+    const value = change.value || {};
+    const phoneNumberId = value.metadata?.phone_number_id || 'whatsapp';
+    const messages = Array.isArray(value.messages) ? value.messages : [];
+    for (const msg of messages) {
+      if (isDuplicateEvent(msg.id)) continue;
+      const from = msg.from || 'unknown';
+      const bodyText = msg.text?.body || '';
+      console.log(
+        `[Webhook][WhatsApp] phoneNumberId=${phoneNumberId} from=${from} type=${msg.type} text=${JSON.stringify(bodyText)}`
+      );
+      if (from === 'unknown') continue;
+
+      await processIncomingChat({
+        channel: 'whatsapp',
+        pageId: phoneNumberId,
+        senderId: from,
+        messageText: bodyText,
+        audioUrl: null,
+        replyFn: (replyText) => sendWhatsAppText(phoneNumberId, from, replyText),
+      });
+    }
+  }
+}
+
+async function processWebhookPayload(payload) {
+  if (!payload || !Array.isArray(payload.entry)) return;
+
+  if (payload.object === 'whatsapp_business_account') {
+    for (const entry of payload.entry) {
+      await handleWhatsAppEntry(entry);
+    }
+    return;
+  }
+
+  if (payload.object !== 'page') return;
+
+  for (const entry of payload.entry) {
+    const pageId = entry.id || 'unknown';
+
+    if (Array.isArray(entry.messaging)) {
+      for (const messagingEvent of entry.messaging) {
+        await handleMessagingEvent(pageId, messagingEvent);
+      }
+    }
+
+    if (Array.isArray(entry.changes)) {
+      for (const changeEvent of entry.changes) {
+        await handleChangeEvent(pageId, changeEvent);
+      }
+    }
+  }
+}
+
+function receiveWebhook(req, res) {
+  res.status(200).send('EVENT_RECEIVED');
+
+  const payload = req.body;
+  setImmediate(() => {
+    processWebhookPayload(payload).catch((error) => {
+      console.error(`[Webhook] Async processing error: ${error.message}`);
+    });
+  });
+}
+
+module.exports = {
+  verifyWebhook,
+  receiveWebhook,
+  isDuplicateEvent,
+  processedEventCache,
+};

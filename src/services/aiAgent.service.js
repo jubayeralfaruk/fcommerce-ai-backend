@@ -1,0 +1,191 @@
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+const ABUSIVE_OR_SPAM_PATTERNS = [
+  /\bbaj[ea]\b/i,
+  /\bfake\b/i,
+  /\bscam\b/i,
+  /\bfraud\b/i,
+  /\bthug\b/i,
+  /\bচোর\b/i,
+  /\bভুয়া\b/i,
+  /\bবাটপার\b/i,
+  /\bপ্রতারক\b/i,
+  /https?:\/\/(?!uwebbox\.com)/i,
+];
+
+const BUYER_INTENT_PATTERNS = [
+  /\bprice\b/i,
+  /\bpp\b/i,
+  /\bdetails\b/i,
+  /\border\b/i,
+  /\binbox\b/i,
+  /\bhow much\b/i,
+  /দাম/,
+  /কত/,
+  /অর্ডার/,
+  /নিতে চাই/,
+  /বিস্তারিত/,
+];
+
+async function callGeminiJson(parts) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.35,
+          },
+        }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    return rawText ? JSON.parse(rawText) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAudioPart(audioUrl) {
+  if (!audioUrl) return null;
+  try {
+    const res = await fetch(audioUrl);
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || 'audio/mp4';
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0 || buf.length > 6 * 1024 * 1024) return null;
+    return {
+      inlineData: {
+        mimeType: contentType.split(';')[0].trim(),
+        data: buf.toString('base64'),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function moderateComment(commentText, senderName) {
+  const text = (commentText || '').trim();
+  if (!text) return { action: 'ignore', reason: 'empty' };
+
+  const aiDecision = await callGeminiJson([
+    {
+      text: `You are moderating comments for a Bangladeshi Facebook shop. Analyze this comment by "${senderName}": "${text}". Return JSON: {"action": "hide" | "reply_and_inbox" | "ignore", "publicReply": "short natural Bengali/Banglish reply if reply_and_inbox (never mention AI/bot)", "privateMessage": "short friendly inbox message if reply_and_inbox", "reason": "short reason"}. Hide spam, abusive/unethical remarks, or external links.`,
+    },
+  ]);
+  if (aiDecision && aiDecision.action) {
+    return aiDecision;
+  }
+
+  if (ABUSIVE_OR_SPAM_PATTERNS.some((re) => re.test(text))) {
+    return {
+      action: 'hide',
+      reason: 'Matched spam/abusive moderation rule',
+    };
+  }
+
+  if (BUYER_INTENT_PATTERNS.some((re) => re.test(text))) {
+    return {
+      action: 'reply_and_inbox',
+      publicReply: 'ধন্যবাদ! বিস্তারিত ইনবক্সে পাঠিয়েছি, একটু চেক করুন।',
+      privateMessage:
+        'হ্যালো! কোন প্রোডাক্টটা নিতে চাচ্ছেন একটু বলুন, সাথে আপনার নাম, ঠিকানা ও মোবাইল নম্বর দিলে আমি এখনই অর্ডার কনফার্ম করে দিচ্ছি।',
+      reason: 'Matched buyer intent keyword',
+    };
+  }
+
+  return { action: 'ignore', reason: 'Neutral comment' };
+}
+
+async function generateMessengerReply({
+  text,
+  audioUrl,
+  detectedPhone,
+  riskInfo,
+  businessContext,
+  recentMessages,
+}) {
+  const input = (text || '').trim();
+  const audioPart = audioUrl ? await fetchAudioPart(audioUrl) : null;
+
+  if (!input && !audioPart) {
+    return {
+      reply: 'হ্যালো! জি বলুন, কোন প্রোডাক্টটা সম্পর্কে জানতে চাচ্ছেন?',
+      orderConfirmed: false,
+    };
+  }
+
+  const historyLines = Array.isArray(recentMessages)
+    ? recentMessages
+        .slice(-10)
+        .map((m) => `${m.role === 'user' ? 'Customer' : 'You'}: ${m.text}`)
+        .join('\n')
+    : '';
+
+  const shopContext = businessContext
+    ? `Shop: ${businessContext.businessName || 'Online Shop'}. Info: ${businessContext.businessSummary || 'Bangladeshi online store'}. Products: ${businessContext.productsSummary || 'Ask customer which product they want'}. Tone: ${businessContext.brandTone || 'Natural human'}.`
+    : 'Shop: Online store in Bangladesh.';
+
+  const parts = [
+    {
+      text: `You are a real human sales executive at a Bangladeshi Facebook/WhatsApp shop. NEVER say you are an AI, bot, or assistant. Use natural everyday Bengali/Banglish, short 1-2 sentences.
+${shopContext}
+Recent chat:
+${historyLines || '(new chat)'}
+Latest customer input: "${input || '[Voice message attached]'}". Detected phone: ${detectedPhone || 'none'}. Courier risk: ${riskInfo ? riskInfo.riskLevel : 'n/a'}.
+If the customer has provided phone + delivery address + product name (either in text, voice note, or recent chat), set "orderConfirmed": true and extract customerName, phone, address, productSummary.
+Return strict JSON: {"reply": "...", "orderConfirmed": false, "customerName": "", "phone": "", "address": "", "productSummary": ""}.`,
+    },
+  ];
+  if (audioPart) {
+    parts.push(audioPart);
+  }
+
+  const aiResult = await callGeminiJson(parts);
+  if (aiResult?.reply) {
+    return {
+      reply: aiResult.reply,
+      orderConfirmed: Boolean(aiResult.orderConfirmed),
+      customerName: aiResult.customerName || '',
+      phone: aiResult.phone || detectedPhone || '',
+      address: aiResult.address || '',
+      productSummary: aiResult.productSummary || '',
+    };
+  }
+
+  if (detectedPhone) {
+    return {
+      reply: `জি, আপনার নম্বর (${detectedPhone}) পেয়েছি। অর্ডারটা কনফার্ম করতে আপনার নাম, ডেলিভারি ঠিকানা আর কোন প্রোডাক্টটা নিবেন একটু লিখে দিন।`,
+      orderConfirmed: false,
+      phone: detectedPhone,
+    };
+  }
+
+  if (/^(hi|hello|assalamu|সালাম|হাই|হ্যালো|salam)/i.test(input)) {
+    return {
+      reply: 'হ্যালো! জি বলুন, কোন প্রোডাক্টটা সম্পর্কে জানতে চাচ্ছেন?',
+      orderConfirmed: false,
+    };
+  }
+
+  return {
+    reply:
+      'জি অবশ্যই! অর্ডার করতে বা বিস্তারিত জানতে কোন প্রোডাক্টটা দেখতে চাচ্ছেন, সাথে আপনার নাম, ঠিকানা ও মোবাইল নম্বর দিলে আমি কনফার্ম করে দিচ্ছি।',
+    orderConfirmed: false,
+  };
+}
+
+module.exports = {
+  moderateComment,
+  generateMessengerReply,
+};
