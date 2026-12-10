@@ -127,16 +127,17 @@ async function processIncomingChat({
     recentMessages,
   });
 
-  if (aiResult.orderConfirmed && aiResult.phone) {
+  const orderPhone = aiResult.phone || (channel === 'whatsapp' ? senderId : '');
+  if (aiResult.orderConfirmed && orderPhone) {
     try {
-      const orderRisk = await checkCourierRisk(aiResult.phone);
+      const orderRisk = await checkCourierRisk(orderPhone);
       const savedOrder = await Order.create({
         tenantId,
         pageId,
         channel,
         senderId,
         customerName: aiResult.customerName || '',
-        phone: aiResult.phone,
+        phone: orderPhone,
         address: aiResult.address || '',
         productSummary: aiResult.productSummary || '',
         courierRisk: orderRisk?.riskLevel || 'normal',
@@ -145,8 +146,51 @@ async function processIncomingChat({
       console.log(
         `[Order][Saved] id=${savedOrder._id} phone=${savedOrder.phone} channel=${channel}`
       );
+      const adminNumber =
+        businessContext?.adminWhatsappNumber?.trim() ||
+        process.env.ADMIN_WHATSAPP_NUMBER?.trim();
+      const waPhoneId =
+        (channel === 'whatsapp' ? pageId : '') ||
+        process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+      if (adminNumber && waPhoneId) {
+        sendWhatsAppText(
+          waPhoneId,
+          adminNumber,
+          `নতুন অর্ডার (${channel}):\nনাম: ${savedOrder.customerName || 'N/A'}\nফোন: ${savedOrder.phone}\nঠিকানা: ${savedOrder.address || 'N/A'}\nপণ্য: ${savedOrder.productSummary || 'N/A'}\nরিস্ক: ${savedOrder.courierRisk}`
+        ).catch(() => {});
+      }
     } catch (err) {
       console.warn(`[Order][SaveError] ${err.message}`);
+    }
+  }
+
+  if (aiResult.needsHuman) {
+    const pauseUntil = new Date(Date.now() + 30 * 60 * 1000);
+    console.log(
+      `[HumanHandoff] channel=${channel} senderId=${senderId} reason=${aiResult.humanReason || 'requested'}`
+    );
+    Conversation.updateOne(
+      { tenantId, pageId, senderId },
+      {
+        $set: {
+          aiPausedUntil: pauseUntil,
+          needsHuman: true,
+          humanReason: aiResult.humanReason || 'Customer requested human agent',
+        },
+      }
+    ).catch(() => {});
+    const adminNumber =
+      businessContext?.adminWhatsappNumber?.trim() ||
+      process.env.ADMIN_WHATSAPP_NUMBER?.trim();
+    const waPhoneId =
+      (channel === 'whatsapp' ? pageId : '') ||
+      process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+    if (adminNumber && waPhoneId) {
+      sendWhatsAppText(
+        waPhoneId,
+        adminNumber,
+        `হিউম্যান এজেন্ট প্রয়োজন (${channel}):\nকাস্টমার: ${senderId}\nকারণ: ${aiResult.humanReason || 'সরাসরি কথা বলতে চায়'}\nমেসেজ: ${messageText || '[media]'}`
+      ).catch(() => {});
     }
   }
 

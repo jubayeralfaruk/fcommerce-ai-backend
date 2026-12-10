@@ -24,6 +24,15 @@ const conversationSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    needsHuman: {
+      type: Boolean,
+      default: false,
+    },
+    humanReason: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     recentMessages: [
       {
         role: { type: String, enum: ['user', 'assistant'], required: true },

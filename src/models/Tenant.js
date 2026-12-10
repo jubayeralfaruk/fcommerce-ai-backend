@@ -45,6 +45,11 @@ const tenantSchema = new mongoose.Schema(
       default: 'Natural friendly Bangladeshi shop manager (never mention AI)',
       trim: true,
     },
+    adminWhatsappNumber: {
+      type: String,
+      default: '',
+      trim: true,
+    },
   },
   {
     timestamps: true,
