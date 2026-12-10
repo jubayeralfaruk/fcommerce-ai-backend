@@ -5,6 +5,8 @@ const {
   listConversations,
   listOrders,
   listCustomers,
+  getTenantConfig,
+  updateTenantConfig,
 } = require('../controllers/tenant.controller');
 
 const router = express.Router();
@@ -24,5 +26,7 @@ router.post('/pages/connect', connectPage);
 router.get('/conversations', listConversations);
 router.get('/orders', listOrders);
 router.get('/customers', listCustomers);
+router.get('/tenants/config', getTenantConfig);
+router.post('/tenants/config', updateTenantConfig);
 
 module.exports = router;

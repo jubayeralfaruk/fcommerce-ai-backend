@@ -50,6 +50,29 @@ const tenantSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    geminiApiKey: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    usePlatformApiKey: {
+      type: Boolean,
+      default: false,
+    },
+    fraudCheckEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    monthlyMessageLimit: {
+      type: Number,
+      default: 1000,
+      min: 0,
+    },
+    monthlyMessagesUsed: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
   },
   {
     timestamps: true,

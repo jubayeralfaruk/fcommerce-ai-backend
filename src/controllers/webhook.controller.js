@@ -172,6 +172,18 @@ async function processIncomingChat({
 
     businessContext = await Tenant.findOne({ tenantId }).lean();
 
+    if (
+      businessContext?.monthlyMessageLimit > 0 &&
+      (businessContext.monthlyMessagesUsed || 0) >= businessContext.monthlyMessageLimit
+    ) {
+      console.warn(`[Tenant][LimitReached] tenantId=${tenantId} limit=${businessContext.monthlyMessageLimit}`);
+      return;
+    }
+
+    if (businessContext?._id) {
+      Tenant.updateOne({ _id: businessContext._id }, { $inc: { monthlyMessagesUsed: 1 } }).catch(() => {});
+    }
+
     const conv = await Conversation.findOneAndUpdate(
       { tenantId, pageId, senderId },
       {
@@ -201,8 +213,12 @@ async function processIncomingChat({
     console.warn(`[DB][Conversation] ${err.message}`);
   }
 
+  const canCheckFraud = Boolean(
+    businessContext?.fraudCheckEnabled ||
+      (businessContext?.plan && businessContext.plan !== 'free')
+  );
   const detectedPhone = extractBangladeshiPhone(messageText || '');
-  const riskInfo = detectedPhone ? await checkCourierRisk(detectedPhone) : null;
+  const riskInfo = detectedPhone && canCheckFraud ? await checkCourierRisk(detectedPhone) : null;
   if (riskInfo) {
     console.log(`[FraudCheck] phone=${detectedPhone} risk=${riskInfo.riskLevel}`);
   }
@@ -220,7 +236,7 @@ async function processIncomingChat({
   const orderPhone = aiResult.phone || (channel === 'whatsapp' ? senderId : '');
   if (aiResult.orderConfirmed && orderPhone) {
     try {
-      const orderRisk = await checkCourierRisk(orderPhone);
+      const orderRisk = canCheckFraud ? await checkCourierRisk(orderPhone) : null;
       const savedOrder = await Order.create({
         tenantId,
         pageId,

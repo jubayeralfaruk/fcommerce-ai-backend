@@ -101,10 +101,92 @@ async function listCustomers(req, res) {
   }
 }
 
+async function getTenantConfig(req, res) {
+  try {
+    const tenantId = (req.query.tenantId || '').trim();
+    if (!tenantId) {
+      return res.status(400).json({ error: 'tenantId is required.' });
+    }
+    const tenant = await Tenant.findOne({ tenantId }).lean();
+    if (!tenant) {
+      return res.status(404).json({ error: 'Tenant not found.' });
+    }
+    return res.json({
+      tenant: {
+        tenantId: tenant.tenantId,
+        businessName: tenant.businessName,
+        plan: tenant.plan,
+        isActive: tenant.isActive,
+        usePlatformApiKey: Boolean(tenant.usePlatformApiKey),
+        hasOwnGeminiKey: Boolean(tenant.geminiApiKey),
+        fraudCheckEnabled: Boolean(tenant.fraudCheckEnabled),
+        monthlyMessageLimit: tenant.monthlyMessageLimit ?? 1000,
+        monthlyMessagesUsed: tenant.monthlyMessagesUsed ?? 0,
+        adminWhatsappNumber: tenant.adminWhatsappNumber || '',
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function updateTenantConfig(req, res) {
+  try {
+    const {
+      tenantId,
+      businessName,
+      plan,
+      geminiApiKey,
+      usePlatformApiKey,
+      fraudCheckEnabled,
+      monthlyMessageLimit,
+      adminWhatsappNumber,
+    } = req.body || {};
+
+    if (!tenantId) {
+      return res.status(400).json({ error: 'tenantId is required.' });
+    }
+
+    const updates = {};
+    if (businessName !== undefined) updates.businessName = String(businessName).trim();
+    if (plan !== undefined) updates.plan = String(plan).trim();
+    if (geminiApiKey !== undefined) updates.geminiApiKey = String(geminiApiKey).trim();
+    if (usePlatformApiKey !== undefined) updates.usePlatformApiKey = Boolean(usePlatformApiKey);
+    if (fraudCheckEnabled !== undefined) updates.fraudCheckEnabled = Boolean(fraudCheckEnabled);
+    if (monthlyMessageLimit !== undefined) updates.monthlyMessageLimit = Number(monthlyMessageLimit) || 0;
+    if (adminWhatsappNumber !== undefined) updates.adminWhatsappNumber = String(adminWhatsappNumber).trim();
+
+    const tenant = await Tenant.findOneAndUpdate(
+      { tenantId: String(tenantId).trim() },
+      { $set: updates },
+      { upsert: true, returnDocument: 'after' }
+    ).lean();
+
+    return res.json({
+      ok: true,
+      tenant: {
+        tenantId: tenant.tenantId,
+        businessName: tenant.businessName,
+        plan: tenant.plan,
+        usePlatformApiKey: Boolean(tenant.usePlatformApiKey),
+        hasOwnGeminiKey: Boolean(tenant.geminiApiKey),
+        fraudCheckEnabled: Boolean(tenant.fraudCheckEnabled),
+        monthlyMessageLimit: tenant.monthlyMessageLimit ?? 1000,
+        monthlyMessagesUsed: tenant.monthlyMessagesUsed ?? 0,
+        adminWhatsappNumber: tenant.adminWhatsappNumber || '',
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
 module.exports = {
   listPages,
   connectPage,
   listConversations,
   listOrders,
   listCustomers,
+  getTenantConfig,
+  updateTenantConfig,
 };

@@ -27,8 +27,24 @@ const BUYER_INTENT_PATTERNS = [
   /বিস্তারিত/,
 ];
 
-async function callGeminiJson(parts) {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+function resolveTenantGeminiKey(businessContext) {
+  const ownKey = businessContext?.geminiApiKey?.trim() || '';
+  const platformKey = process.env.GEMINI_API_KEY?.trim() || '';
+  const isPaidPlan = Boolean(businessContext?.plan && businessContext.plan !== 'free');
+
+  if (!isPaidPlan) {
+    // Free tier must use the tenant's own Gemini API key (never burn platform key)
+    return ownKey;
+  }
+
+  if (businessContext?.usePlatformApiKey) {
+    return platformKey || ownKey;
+  }
+  return ownKey || platformKey;
+}
+
+async function callGeminiJson(parts, apiKeyOverride) {
+  const apiKey = (apiKeyOverride !== undefined ? apiKeyOverride : process.env.GEMINI_API_KEY)?.trim();
   if (!apiKey) return null;
 
   try {
@@ -156,7 +172,8 @@ Return strict JSON: {"reply": "...", "interested": false, "orderConfirmed": fals
     parts.push(audioPart);
   }
 
-  const aiResult = await callGeminiJson(parts);
+  const resolvedGeminiKey = resolveTenantGeminiKey(businessContext);
+  const aiResult = await callGeminiJson(parts, resolvedGeminiKey);
   if (aiResult?.reply) {
     return {
       reply: aiResult.reply,
