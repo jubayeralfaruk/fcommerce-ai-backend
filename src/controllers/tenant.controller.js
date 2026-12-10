@@ -1,5 +1,6 @@
 const ConnectedPage = require('../models/ConnectedPage');
 const Conversation = require('../models/Conversation');
+const Customer = require('../models/Customer');
 const Order = require('../models/Order');
 
 async function listPages(req, res) {
@@ -55,10 +56,13 @@ async function connectPage(req, res) {
 async function listConversations(req, res) {
   try {
     const tenantId = (req.query.tenantId || '').trim();
-    const filter = tenantId ? { tenantId } : {};
+    const leadStatus = (req.query.leadStatus || '').trim();
+    const filter = {};
+    if (tenantId) filter.tenantId = tenantId;
+    if (leadStatus) filter.leadStatus = leadStatus;
     const conversations = await Conversation.find(filter)
       .sort({ lastMessageAt: -1 })
-      .limit(50)
+      .limit(100)
       .lean();
     res.json({ conversations });
   } catch (err) {
@@ -80,9 +84,27 @@ async function listOrders(req, res) {
   }
 }
 
+async function listCustomers(req, res) {
+  try {
+    const tenantId = (req.query.tenantId || '').trim();
+    const leadStatus = (req.query.leadStatus || '').trim();
+    const filter = {};
+    if (tenantId) filter.tenantId = tenantId;
+    if (leadStatus) filter.leadStatus = leadStatus;
+    const customers = await Customer.find(filter)
+      .sort({ lastSeenAt: -1 })
+      .limit(100)
+      .lean();
+    res.json({ customers });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
 module.exports = {
   listPages,
   connectPage,
   listConversations,
   listOrders,
+  listCustomers,
 };

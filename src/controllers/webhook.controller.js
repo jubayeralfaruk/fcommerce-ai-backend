@@ -1,5 +1,6 @@
 const Conversation = require('../models/Conversation');
 const ConnectedPage = require('../models/ConnectedPage');
+const Customer = require('../models/Customer');
 const Order = require('../models/Order');
 const Tenant = require('../models/Tenant');
 const {
@@ -66,12 +67,98 @@ function verifyWebhook(req, res) {
   return res.sendStatus(403);
 }
 
+function normalizeBdPhone(raw) {
+  if (!raw) return '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (digits.startsWith('8801') && digits.length === 13) return digits;
+  if (digits.startsWith('01') && digits.length === 11) return `88${digits}`;
+  return digits;
+}
+
+function extractMessengerRef(text) {
+  if (!text) return '';
+  const match = String(text).match(/\bREF[:\-]([A-Za-z0-9_]+)\b/i);
+  return match ? match[1] : '';
+}
+
+async function resolveCustomerIdentity({
+  tenantId,
+  channel,
+  senderId,
+  phone,
+  name,
+  adReferralId,
+  linkedMessengerPsid,
+  leadStatus,
+  interestedProduct,
+}) {
+  const normalizedPhone = normalizeBdPhone(phone);
+  let customer = null;
+
+  if (normalizedPhone) {
+    customer = await Customer.findOne({ tenantId, phone: normalizedPhone });
+  }
+  if (!customer && linkedMessengerPsid) {
+    customer = await Customer.findOne({ tenantId, messengerPsids: linkedMessengerPsid });
+  }
+  if (!customer && channel === 'messenger') {
+    customer = await Customer.findOne({ tenantId, messengerPsids: senderId });
+  }
+  if (!customer && channel === 'whatsapp') {
+    customer = await Customer.findOne({ tenantId, whatsappNumbers: senderId });
+  }
+
+  const addToSet = {};
+  if (channel === 'messenger') addToSet.messengerPsids = senderId;
+  if (linkedMessengerPsid) addToSet.messengerPsids = linkedMessengerPsid;
+  if (channel === 'whatsapp') addToSet.whatsappNumbers = normalizedPhone || senderId;
+  if (adReferralId) addToSet.adReferralIds = adReferralId;
+
+  const setFields = {
+    lastChannel: channel,
+    lastSeenAt: new Date(),
+  };
+  if (normalizedPhone) setFields.phone = normalizedPhone;
+  if (name) setFields.name = name;
+  if (leadStatus) setFields.leadStatus = leadStatus;
+  if (interestedProduct) setFields.interestedProduct = interestedProduct;
+
+  if (customer) {
+    return Customer.findByIdAndUpdate(
+      customer._id,
+      { $set: setFields, $addToSet: addToSet },
+      { returnDocument: 'after' }
+    ).lean();
+  }
+
+  const initialPsids = [];
+  if (channel === 'messenger') initialPsids.push(senderId);
+  if (linkedMessengerPsid && !initialPsids.includes(linkedMessengerPsid)) {
+    initialPsids.push(linkedMessengerPsid);
+  }
+
+  return Customer.create({
+    tenantId,
+    phone: normalizedPhone,
+    name: name || '',
+    messengerPsids: initialPsids,
+    whatsappNumbers: channel === 'whatsapp' ? [normalizedPhone || senderId] : [],
+    adReferralIds: adReferralId ? [adReferralId] : [],
+    leadStatus: leadStatus || 'new',
+    interestedProduct: interestedProduct || '',
+    firstChannel: linkedMessengerPsid ? 'messenger' : channel,
+    lastChannel: channel,
+    lastSeenAt: new Date(),
+  });
+}
+
 async function processIncomingChat({
   channel,
   pageId,
   senderId,
   messageText,
   audioUrl,
+  adReferralId,
   replyFn,
 }) {
   let tenantId = 'default-tenant';
@@ -194,6 +281,50 @@ async function processIncomingChat({
     }
   }
 
+  const leadUpdate = {};
+  if (aiResult.orderConfirmed && orderPhone) {
+    leadUpdate.leadStatus = 'ordered';
+    if (aiResult.productSummary) leadUpdate.interestedProduct = aiResult.productSummary;
+  } else if (aiResult.needsHuman) {
+    leadUpdate.leadStatus = 'handoff';
+  } else if (aiResult.interested || aiResult.productSummary) {
+    leadUpdate.leadStatus = 'interested';
+    if (aiResult.productSummary) leadUpdate.interestedProduct = aiResult.productSummary;
+  }
+
+  if (Object.keys(leadUpdate).length > 0) {
+    Conversation.updateOne(
+      { tenantId, pageId, senderId },
+      { $set: { ...leadUpdate, channel } }
+    ).catch(() => {});
+  }
+
+  try {
+    const linkedMessengerPsid = channel === 'whatsapp' ? extractMessengerRef(messageText) : '';
+    const resolvedCustomer = await resolveCustomerIdentity({
+      tenantId,
+      channel,
+      senderId,
+      phone: orderPhone || detectedPhone || '',
+      name: aiResult.customerName || '',
+      adReferralId: adReferralId || '',
+      linkedMessengerPsid,
+      leadStatus: leadUpdate.leadStatus || '',
+      interestedProduct: leadUpdate.interestedProduct || '',
+    });
+    if (resolvedCustomer?._id) {
+      Conversation.updateOne(
+        { tenantId, pageId, senderId },
+        { $set: { customerId: resolvedCustomer._id, channel } }
+      ).catch(() => {});
+      console.log(
+        `[Customer][Linked] id=${resolvedCustomer._id} channel=${channel} phone=${resolvedCustomer.phone || 'n/a'} psids=${resolvedCustomer.messengerPsids?.length || 0} wa=${resolvedCustomer.whatsappNumbers?.length || 0}`
+      );
+    }
+  } catch (err) {
+    console.warn(`[Customer][LinkError] ${err.message}`);
+  }
+
   if (process.env.AUTO_REPLY_ENABLED !== 'false') {
     const sendRes = await replyFn(aiResult.reply);
     console.log(
@@ -251,6 +382,7 @@ async function handleMessagingEvent(pageId, event) {
       senderId,
       messageText: message.text || '',
       audioUrl,
+      adReferralId: event.referral?.ad_id || event.postback?.referral?.ad_id || '',
       replyFn: (replyText) => sendMessengerText(pageId, senderId, replyText),
     });
     return;
@@ -341,6 +473,7 @@ async function handleWhatsAppEntry(entry) {
         senderId: from,
         messageText: bodyText,
         audioUrl: null,
+        adReferralId: msg.referral?.source_id || msg.referral?.ctwa_clid || '',
         replyFn: (replyText) => sendWhatsAppText(phoneNumberId, from, replyText),
       });
     }

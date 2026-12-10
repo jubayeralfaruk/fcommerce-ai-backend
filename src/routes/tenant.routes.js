@@ -4,6 +4,7 @@ const {
   connectPage,
   listConversations,
   listOrders,
+  listCustomers,
 } = require('../controllers/tenant.controller');
 
 const router = express.Router();
@@ -22,5 +23,6 @@ router.get('/pages', listPages);
 router.post('/pages/connect', connectPage);
 router.get('/conversations', listConversations);
 router.get('/orders', listOrders);
+router.get('/customers', listCustomers);
 
 module.exports = router;

@@ -145,8 +145,9 @@ HUMAN HANDOFF RULE: If the customer explicitly asks to talk to a human/owner/man
 Recent chat:
 ${historyLines || '(new chat)'}
 Latest customer input: "${input || '[Voice message attached]'}". Detected phone: ${detectedPhone || 'none'}. Courier risk: ${riskInfo ? riskInfo.riskLevel : 'n/a'}.
+If the customer shows interest in buying or asks about a specific catalog product (even without giving address/phone yet), set "interested": true and put the product name in "productSummary".
 If the customer has provided phone + delivery address + valid catalog product name (either in text, voice note, or recent chat), set "orderConfirmed": true and extract customerName, phone, address, productSummary.
-Return strict JSON: {"reply": "...", "orderConfirmed": false, "needsHuman": false, "humanReason": "", "customerName": "", "phone": "", "address": "", "productSummary": ""}.`,
+Return strict JSON: {"reply": "...", "interested": false, "orderConfirmed": false, "needsHuman": false, "humanReason": "", "customerName": "", "phone": "", "address": "", "productSummary": ""}.`,
     },
   ];
   if (audioPart) {
@@ -157,6 +158,7 @@ Return strict JSON: {"reply": "...", "orderConfirmed": false, "needsHuman": fals
   if (aiResult?.reply) {
     return {
       reply: aiResult.reply,
+      interested: Boolean(aiResult.interested),
       orderConfirmed: Boolean(aiResult.orderConfirmed),
       needsHuman: Boolean(aiResult.needsHuman),
       humanReason: aiResult.humanReason || '',
