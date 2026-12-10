@@ -487,7 +487,7 @@ async function handleWhatsAppEntry(entry) {
       if (from === 'unknown') continue;
 
       const mediaId = msg.audio?.id || msg.voice?.id || '';
-      const audioInlineData = mediaId ? await downloadWhatsAppMedia(mediaId) : null;
+      const audioInlineData = mediaId ? await downloadWhatsAppMedia(mediaId, phoneNumberId) : null;
 
       await processIncomingChat({
         channel: 'whatsapp',

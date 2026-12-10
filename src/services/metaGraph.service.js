@@ -77,11 +77,25 @@ async function sendPrivateReplyToComment(pageId, commentId, text) {
   );
 }
 
+async function resolveWhatsAppAccessToken(phoneNumberId) {
+  if (phoneNumberId) {
+    try {
+      const page = await ConnectedPage.findOne({ pageId: phoneNumberId, isActive: true }).lean();
+      if (page?.pageAccessToken) {
+        return page.pageAccessToken;
+      }
+    } catch {
+      // Fallback to env token if DB lookup fails
+    }
+  }
+  return process.env.WHATSAPP_ACCESS_TOKEN?.trim() || '';
+}
+
 async function sendWhatsAppText(phoneNumberId, to, text) {
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
   const targetPhoneId = phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  const accessToken = await resolveWhatsAppAccessToken(targetPhoneId);
   if (!accessToken || !targetPhoneId) {
-    return { ok: false, error: 'Missing WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID' };
+    return { ok: false, error: 'Missing WhatsApp access token or Phone Number ID' };
   }
 
   const res = await fetch(`${GRAPH_BASE}/${encodeURIComponent(targetPhoneId)}/messages`, {
@@ -109,8 +123,8 @@ async function sendWhatsAppText(phoneNumberId, to, text) {
   return { ok: true, data };
 }
 
-async function downloadWhatsAppMedia(mediaId) {
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+async function downloadWhatsAppMedia(mediaId, phoneNumberId) {
+  const accessToken = await resolveWhatsAppAccessToken(phoneNumberId);
   if (!accessToken || !mediaId) return null;
 
   try {
